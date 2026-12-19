@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nine Circles of Chess</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div id="crt" class="corrupt-none">
+
+    <!-- SVG filter primitives used by effects.js (#warp-turb/#warp-map/#chroma-r/#chroma-b) -->
+    <svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+      <defs>
+        <filter id="warp" x="-12%" y="-12%" width="124%" height="124%">
+          <feTurbulence id="warp-turb" type="fractalNoise" baseFrequency="0.006 0.18"
+                        numOctaves="2" seed="2" result="noise"></feTurbulence>
+          <feDisplacementMap id="warp-map" in="SourceGraphic" in2="noise" scale="0"
+                             xChannelSelector="R" yChannelSelector="G"></feDisplacementMap>
+        </filter>
+
+        <filter id="chroma" x="-6%" y="-6%" width="112%" height="112%">
+          <feOffset id="chroma-r" in="SourceGraphic" dx="0" dy="0" result="r"></feOffset>
+          <feColorMatrix in="r" type="matrix"
+            values="1 0 0 0 0
+                    0 0 0 0 0
+                    0 0 0 0 0
+                    0 0 0 1 0" result="rr"></feColorMatrix>
+
+          <feOffset id="chroma-b" in="SourceGraphic" dx="0" dy="0" result="b"></feOffset>
+          <feColorMatrix in="b" type="matrix"
+            values="0 0 0 0 0
+                    0 0 0 0 0
+                    0 0 1 0 0
+                    0 0 0 1 0" result="bb"></feColorMatrix>
+
+          <feColorMatrix in="SourceGraphic" type="matrix"
+            values="0 0 0 0 0
+                    0 1 0 0 0
+                    0 0 0 0 0
+                    0 0 0 1 0" result="gg"></feColorMatrix>
+
+          <feBlend in="rr" in2="gg" mode="screen" result="rg"></feBlend>
+          <feBlend in="rg" in2="bb" mode="screen"></feBlend>
+        </filter>
+      </defs>
+    </svg>
+
+    <div id="stage">
+      <header id="hud">
+        <div class="plate">
+          <div id="opp-name" data-text="MARTIN">MARTIN</div>
+          <div class="opp-sub">
+            <span id="opp-circle">CIRCLE I</span>
+            <span class="dot">·</span>
+            <span id="opp-sub">The Friendly Bot</span>
+          </div>
+        </div>
+
+        <div id="status">YOUR MOVE</div>
+
+        <div class="meters">
+          <div class="meter">
+            <span class="meter-label">CORRUPTION</span>
+            <div class="meter-bar"><div id="meter-fill"></div></div>
+            <span id="meter-num">0%</span>
+          </div>
+          <div class="infect">
+            INFECTED <span id="infect-count">00</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="playfield">
+        <div id="board-wrap">
+          <div id="board" aria-label="Chess board"></div>
+          <svg id="arrows" viewBox="0 0 8 8" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div id="banner" aria-live="polite"></div>
+        </div>
+
+        <aside class="side">
+          <h2>MOVE LOG</h2>
+          <ol id="moves"></ol>
+        </aside>
+      </main>
+
+      <div id="dialogue" data-mood="">
+        <div id="dlg-name" hidden></div>
+        <div id="dlg-text"></div>
+        <div id="dlg-next" aria-hidden="true">▼</div>
+      </div>
+
+      <section class="hand-area">
+        <div id="hand"></div>
+        <div class="cast-bar">
+          <div id="cast-preview">
+            <b>— select 1 or 2 cards —</b>
+            <i></i>
+          </div>
+          <div class="cast-actions">
+            <button id="clear" type="button">CLEAR</button>
+            <button id="cast" type="button" disabled>CAST</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="result">
+      <div class="result-panel">
+        <h1 id="result-title" data-text="STATIC">STATIC</h1>
+        <p id="result-sub">DRAW</p>
+        <button id="result-retry" type="button">TRY AGAIN</button>
+      </div>
+    </div>
+
+    <div id="debug" class="hidden">
+      <h3>DEBUG // NINE CIRCLES</h3>
+
+      <div class="dbg-row">
+        <span>PERSONA</span>
+        <div class="dbg-btns">
+          <button type="button" data-persona="martin">MARTIN</button>
+          <button type="button" data-persona="coach">COACH</button>
+          <button type="button" data-persona="nosoi">NOSOI</button>
+        </div>
+      </div>
+
+      <div class="dbg-row">
+        <button id="dbg-new" type="button">NEW GAME</button>
+        <button id="dbg-king" type="button">KING IN YELLOW</button>
+      </div>
+
+      <label class="dbg-row" for="corrupt-slider">
+        <span>CORRUPTION</span>
+        <input id="corrupt-slider" type="range" min="0" max="100" value="4">
+      </label>
+
+      <div class="dbg-row">
+        <button id="dbg-heat" type="button">+HEAT</button>
+        <button id="dbg-glitch" type="button">GLITCH</button>
+        <button id="dbg-hit" type="button">HITSTOP</button>
+      </div>
+
+      <p class="dbg-hint">` toggles this drawer</p>
+    </div>
+
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
