@@ -1,21 +1,14 @@
 /* ============================================================================
-   main.js — board, chess.js engine glue, AI, personas, card-cast context
-   ----------------------------------------------------------------------------
-   You play White (bottom). Click a piece, then a highlighted square.
-   Debug panel (backtick ` toggles it): jump between Martin / Coach / Nosoi,
-   toggle the King in Yellow, drag the corruption slider, fire test juice.
+   main.js — board, chess.js engine glue, dual engines, terrain ladder
    ========================================================================== */
-// chess.js as an ES module from the CDN (pinned). Swap for a local copy if you go offline.
 import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm';
 import { fx, sfx } from './effects.js';
-import { createHand, resolveCast } from './cards.js';
+import { createHand, resolveCast, CARD_BY_ID } from './cards.js';
+import { initEngine, multiPV, isAvailable } from './engine.js';
+import { hostBrain } from './host.js';
 
-/* ───────────────────────────── Asset paths ─────────────────────────────
-   Piece SVGs are Lichess-style: wK.svg … wP.svg, bK.svg … bP.svg.
-   This path is resolved relative to index.html (NOT this file).
-   Change PIECES_DIR if your repo keeps them elsewhere.                     */
 const PIECES_DIR = './assets/pieces/';
-const pieceUrl = (code) => `${PIECES_DIR}${code}.svg`; // code like 'wK', 'bP'
+const pieceUrl = (code) => `${PIECES_DIR}${code}.svg`;
 
 const $ = (s, r = document) => r.querySelector(s);
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -27,48 +20,148 @@ const rankNum = (sq) => parseInt(sq[1], 10);
 const PLAYER = 'w';
 const ENEMY = 'b';
 const VAL = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 0 };
+const toUci = (m) => m.from + m.to + (m.promotion || '');
 
-/* ───────────────────────────── Personas ─────────────────────────────
-   state: CSS corruption tier ('none' | 'mild' | 'spread'); base: 0..1
-   depth: search depth; blunder: chance of a random move; noise: eval fuzz (cp)
-   chaos: chance of a "corrupted" violent move; infectEvery: plies between
-   board infections (0 = never).  Circle numbers are placeholders — adjust.  */
+/* ───────────────────────────── Personas (9-fight terrain) ───────────────────────────── */
 const PERSONAS = {
   martin: {
-    key: 'martin', name: 'MARTIN', circle: 'CIRCLE I', sub: 'The Friendly Bot',
-    state: 'none', base: 0.04, depth: 1, blunder: 0.22, noise: 45, chaos: 0, infectEvery: 0,
-    think: [450, 900], mood: '',
-    intro: ["Hi! I'm Martin. Welcome to the ladder. Let's start with a nice, friendly opening.", '...Is it just me, or is the board humming?'],
+    key: 'martin', name: 'MARTIN', circle: 'THE TUTORIAL BOARD', sub: 'The Friendly Bot',
+    state: 'none', base: 0.04, depth: 1, engineDepth: 1, skill: 0, movetime: 200,
+    blunder: 1.0, noise: 45, chaos: 0, infectEvery: 0, hesitation: 0,
+    think: [450, 900], mood: '', tutorial: true,
+    intro: ["Hi! I'm Martin. Let's start with a nice, friendly opening.",
+            "Click a piece, then a highlighted square. Then try a card — press 1 and Enter."],
     lines: {
       capture: ["Oops! I'll just take that.", 'Good trade for me!', 'Material is material!'],
       hurt: ['Ow! Okay. That was a good one.', "You're really good at this, huh."],
       check: ['Check! Sorry! Check.'],
       spread: ['Why is that square... shaking?'],
       win: ['I won? I... did not feel good about that.'],
-      lose: ['Good game! Please, be careful out there.'],
+      lose: ["Good game! Take my card — it's how I think."],
       draw: ['A draw. Everything is so quiet now.'],
     },
   },
-  coach: {
-    key: 'coach', name: 'COACH ▒▒▒▒', circle: 'CIRCLE V', sub: 'Mid-Spread Instructor',
-    state: 'mild', base: 0.45, depth: 2, blunder: 0.05, noise: 10, chaos: 0.08, infectEvery: 6,
-    think: [600, 1100], mood: 'warn',
-    intro: ['Welcome back, st▒dent. Today\'s lesson: resignation.', "Don't mind the static. It's part of the cur▒iculum now."],
+  nelson: {
+    key: 'nelson', name: 'NELSON', circle: 'THE DEFENSIVE LINE', sub: 'Host',
+    state: 'none', base: 0.25, depth: 2, engineDepth: 4, skill: 8, movetime: 400,
+    blunder: 0.15, noise: 45, chaos: 0, infectEvery: 8, hesitation: 0,
+    think: [500, 950], mood: '',
+    intro: ["Hold the line. That's all I do.", 'Something is wrong with the board. Do you see it?'],
     lines: {
-      capture: ['Taking pieces is a lesson in loss.', 'Annotate that. Cry later.', 'Another ▒ for the notebook.'],
-      hurt: ['Careful. Anger is just... noise.', 'You hit me. Why does it feel like relief?'],
+      capture: ['Holding the line.', 'That square is mine now.'],
+      hurt: ['Line breached. I can feel it.', 'You found a gap. Good.'],
+      check: ['Check. Hold the line.'],
+      spread: ['The line is... moving.', 'It is spreading through me.'],
+      win: ['The line held. Barely.'],
+      lose: ['Thank you. I can see clearly now. Take my radar.'],
+      draw: ['A draw. The line holds.'],
+    },
+  },
+  drwolf: {
+    key: 'drwolf', name: 'DR. WOLF', circle: 'THE LESSON HALL', sub: 'Host',
+    state: 'mild', base: 0.4, depth: 2, engineDepth: 5, skill: 10, movetime: 500,
+    blunder: 0.08, noise: 20, chaos: 0, infectEvery: 6, hesitation: 0,
+    think: [550, 1000], mood: 'warn',
+    intro: ["Let's review the position together.", 'Do not mind the static. It is part of the lesson.'],
+    lines: {
+      capture: ['Taking a piece is a lesson in loss.', 'Annotate that. Cry later.'],
+      hurt: ['You found the mistake. Good. Learn from it.', 'Anger is just noise.'],
       check: ['Check. Pay attention.'],
-      spread: ['Class dismissed. The board is ▒▒ spreading.', 'Do you hear it? Between the moves?'],
+      spread: ['Class dismissed. The board is spreading.'],
       win: ['Lesson over. Stay for the next one.'],
-      lose: ['Student... surpasses... ▒ ▒ please keep going.'],
+      lose: ['You have learned. Take my lesson.'],
       draw: ['Detention. Forever.'],
     },
   },
+  levy: {
+    key: 'levy', name: 'LEVY', circle: 'THE TACTICS FLOOR', sub: 'Host',
+    state: 'mild', base: 0.5, depth: 2, engineDepth: 6, skill: 12, movetime: 600,
+    blunder: 0.05, noise: 15, chaos: 0.05, infectEvery: 5, hesitation: 0.002,
+    think: [500, 950], mood: 'warn',
+    intro: ['OH NO. OH NO. THAT PIECE IS JUST... HANGING THERE.',
+            'Something is wrong with my eyes. Everything is BLUNDER.'],
+    lines: {
+      capture: ['BLUNDER. That was a blunder.', 'OH NO. MY QUEEN.'],
+      hurt: ['That was... actually good. I hate it.', 'The lazer missed. Blunder.'],
+      check: ['Check! That is a blunder!'],
+      spread: ['The signal is bleeding. BLUNDER.'],
+      win: ['That was a blunder. Yours.'],
+      lose: ['Oh no. Oh no. I can see again. Take my signal.'],
+      draw: ['A draw. Nobody blundered. Boring.'],
+    },
+  },
+  hikaru: {
+    key: 'hikaru', name: 'HIKARU', circle: 'THE BULLET ARENA', sub: 'Host',
+    state: 'mild', base: 0.6, depth: 3, engineDepth: 7, skill: 14, movetime: 500,
+    blunder: 0.03, noise: 10, chaos: 0.1, infectEvery: 4, hesitation: 0.004,
+    think: [350, 750], mood: 'warn',
+    intro: ['Premove. Premove. Premove. You are way too slow.',
+            'The arena is not what it was. There is something in the clock.'],
+    lines: {
+      capture: ['Too slow.', 'Taken. Premove.', 'You were already dead.'],
+      hurt: ['...Good. Fast. Keep up.', 'Premove. Recover. Premove.'],
+      check: ['Check. Premove.'],
+      spread: ['The arena is... moving. Premove.'],
+      win: ['Too slow. That is all.'],
+      lose: ['You were faster. Take it. The bullet is yours.'],
+      draw: ['A draw. No time left.'],
+    },
+  },
+  magnus: {
+    key: 'magnus', name: 'MAGNUS', circle: 'THE ENDGAME STUDY', sub: 'Host',
+    state: 'mild', base: 0.7, depth: 3, engineDepth: 10, skill: 18, movetime: 1000,
+    blunder: 0, noise: 0, chaos: 0, infectEvery: 4, hesitation: 0.006,
+    think: [900, 1500], mood: 'warn',
+    intro: ['The position is what it is.',
+            'You will not win the endgame. Something else is winning it.'],
+    lines: {
+      capture: ['Trading down. This is the endgame.', 'The technique holds.'],
+      hurt: ['Good move. The position is still mine.', 'You are not ahead. You are not behind. You are lost.'],
+      check: ['Check. Play the position.'],
+      spread: ['The study is... spreading. The technique does not hold.'],
+      win: ['The endgame is won by technique.'],
+      lose: ['You converted. Take the technique.'],
+      draw: ['A draw. The position held.'],
+    },
+  },
+  mittens: {
+    key: 'mittens', name: 'MITTENS', circle: "THE CAT'S PERCH", sub: 'Host',
+    state: 'spread', base: 0.8, depth: 3, engineDepth: 12, skill: 20, movetime: 1200,
+    blunder: 0, noise: 0, chaos: 0.05, infectEvery: 3, hesitation: 0.008,
+    think: [900, 1500], mood: 'spread',
+    intro: ['The cat already knows.', 'The cat is not impressed. The cat sees the board.'],
+    lines: {
+      capture: ['The cat takes it.', 'The cat already knew.'],
+      hurt: ['The cat felt that. The cat is not impressed.', 'The cat sees you.'],
+      check: ['The cat sees the check.'],
+      spread: ['The cat sees the spread. The cat is disappointed.'],
+      win: ['The cat was always going to win.'],
+      lose: ['The cat... is proud of you. Take the oracle.'],
+      draw: ['The cat is tired.'],
+    },
+  },
+  martin_spread: {
+    key: 'martin_spread', name: 'MARTIN ▒▒▒', circle: 'THE TUTORIAL BOARD', sub: 'Host',
+    state: 'spread', base: 0.85, depth: 3, engineDepth: 8, skill: 14, movetime: 700,
+    blunder: 0, noise: 0, chaos: 0.1, infectEvery: 3, hesitation: 0.01,
+    think: [600, 1100], mood: 'spread',
+    intro: ['you came back.', 'i remember the shape of your hand.'],
+    lines: {
+      capture: ['i take that.', 'oops. i take that.'],
+      hurt: ['that was a good one. i remember you.', 'you are better than before.'],
+      check: ['check. sorry. check.'],
+      spread: ['it is spreading through me.'],
+      win: ['i did not want to win this way.'],
+      lose: ["you came back. i didn't think anyone would come back.", 'thank you. take this. it is all i have left.'],
+      draw: ['a draw. it is still in me.'],
+    },
+  },
   nosoi: {
-    key: 'nosoi', name: 'NOSOI', circle: 'CIRCLE IX', sub: 'SPREAD.',
-    state: 'spread', base: 0.86, depth: 3, blunder: 0, noise: 0, chaos: 0.12, infectEvery: 3,
-    think: [700, 1300], mood: 'spread',
-    intro: ['SPREAD.', 'I WAS IN THE LADDER BEFORE THE LADDER.'],
+    key: 'nosoi', name: 'NOSOI', circle: 'OUTSIDE', sub: 'The Source',
+    state: 'spread', base: 0.86, depth: 3, engineDepth: 8, skill: 14, movetime: 800,
+    blunder: 0, noise: 0, chaos: 0.12, infectEvery: 3, hesitation: 0.012,
+    think: [700, 1300], mood: 'spread', outside: true,
+    intro: ['SPREAD.', 'THE LADDER IS A DOOR. I CAME THROUGH IT.'],
     lines: {
       capture: ['SPREAD.', 'YOUR PIECES TASTE LIKE RATING.', 'MINE NOW.'],
       hurt: ['PAIN IS A SIGNAL.', 'THAT SQUARE WAS ALREADY MINE.'],
@@ -81,31 +174,43 @@ const PERSONAS = {
   },
 };
 
-/* ───────────────────────────── Engine (tiny alpha-beta) ───────────────────────────── */
+const TERRAIN = ['martin', 'nelson', 'drwolf', 'levy', 'hikaru', 'magnus', 'mittens', 'martin_spread', 'nosoi'];
+const UNLOCK_TABLE = {
+  martin: null, nelson: 'nelson', drwolf: 'drwolf', levy: 'levy',
+  hikaru: 'hikaru', magnus: 'magnus', mittens: 'mittens',
+  martin_spread: 'king', nosoi: null,
+};
+const nextOpponent = (key) => {
+  const i = TERRAIN.indexOf(key);
+  return i >= 0 && i + 1 < TERRAIN.length ? TERRAIN[i + 1] : key;
+};
+
+let unlocked = (() => {
+  try { return JSON.parse(localStorage.getItem('noc.unlocked')) || ['martin']; }
+  catch { return ['martin']; }
+})();
+let currentOpponent = localStorage.getItem('noc.opponent') || 'martin';
+
+/* ───────────────────────────── Local alpha-beta (fallback) ───────────────────────────── */
 function evaluate(chess) {
   let s = 0;
   const b = chess.board();
-  for (let r = 0; r < 8; r++) {
-    for (let f = 0; f < 8; f++) {
-      const c = b[r][f];
-      if (!c) continue;
-      let v = VAL[c.type];
-      const cf = 3.5 - Math.abs(f - 3.5), cr = 3.5 - Math.abs(r - 3.5);
-      if (c.type === 'p') v += (c.color === 'w' ? 7 - r : r) * 8 + cf * 4;
-      else if (c.type === 'n' || c.type === 'b') v += (cf + cr) * 6;
-      else if (c.type === 'q') v += (cf + cr) * 2;
-      else if (c.type === 'k') v += (c.color === 'w' ? r === 7 : r === 0) ? 10 : -10;
-      s += c.color === 'w' ? v : -v;
-    }
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const c = b[r][f];
+    if (!c) continue;
+    let v = VAL[c.type];
+    const cf = 3.5 - Math.abs(f - 3.5), cr = 3.5 - Math.abs(r - 3.5);
+    if (c.type === 'p') v += (c.color === 'w' ? 7 - r : r) * 8 + cf * 4;
+    else if (c.type === 'n' || c.type === 'b') v += (cf + cr) * 6;
+    else if (c.type === 'q') v += (cf + cr) * 2;
+    else if (c.type === 'k') v += (c.color === 'w' ? r === 7 : r === 0) ? 10 : -10;
+    s += c.color === 'w' ? v : -v;
   }
   return s;
 }
 
-const orderMoves = (moves) =>
-  moves.sort((a, b) => scoreOrder(b) - scoreOrder(a));
-const scoreOrder = (m) =>
-  (m.captured ? VAL[m.captured] * 10 - VAL[m.piece] : 0) + (m.promotion ? 800 : 0) + (m.san.includes('+') ? 50 : 0);
-
+const scoreOrder = (m) => (m.captured ? VAL[m.captured] * 10 - VAL[m.piece] : 0) + (m.promotion ? 800 : 0) + (m.san.includes('+') ? 50 : 0);
+const orderMoves = (moves) => moves.sort((a, b) => scoreOrder(b) - scoreOrder(a));
 const toArg = (m) => (m.promotion ? { from: m.from, to: m.to, promotion: m.promotion } : { from: m.from, to: m.to });
 
 let nodeBudget = 0;
@@ -126,14 +231,13 @@ function negamax(chess, depth, alpha, beta) {
   return best;
 }
 
-/** Score every root move (noise>0 → full window so scores are comparable). */
 function scoreRoot(chess, depth, fullWindow) {
   const moves = orderMoves(chess.moves({ verbose: true }));
-  nodeBudget = 60000; // safety net so Nosoi never hangs the tab
+  nodeBudget = 60000;
   let alpha = -Infinity;
   return moves.map((m) => {
     chess.move(toArg(m));
-    const sc = -negamax(chess, depth - 1, fullWindow ? -Infinity : -Infinity, fullWindow ? Infinity : -alpha);
+    const sc = -negamax(chess, depth - 1, -Infinity, fullWindow ? Infinity : -alpha);
     chess.undo();
     if (!fullWindow && sc > alpha) alpha = sc;
     return { m, sc };
@@ -146,34 +250,20 @@ function searchBest(chess, depth) {
   return scored.reduce((a, b) => (b.sc > a.sc ? b : a)).m;
 }
 
-function chooseMove(chess, p) {
-  const moves = chess.moves({ verbose: true });
-  if (!moves.length) return null;
-  if (Math.random() < p.blunder) return pick(moves);
-  if (Math.random() < p.chaos) {
-    // "Corrupted" move: violence first — captures/checks, else anything.
-    const spicy = moves.filter((m) => m.captured || m.san.includes('+'));
-    return pick(spicy.length ? spicy : moves);
-  }
-  const scored = scoreRoot(chess, p.depth, p.noise > 0);
-  scored.sort((a, b) => b.sc - a.sc);
-  const top = scored[0].sc;
-  const pool = scored.filter((x) => top - x.sc <= p.noise);
-  return pick(pool).m;
-}
-
 /* ───────────────────────────── State ───────────────────────────── */
 let game = new Chess();
 let persona = PERSONAS.martin;
 let selected = null;
 let legal = [];
 let lastMove = null;
+let lastPlayerMove = null;
+let prevFen = null;
 let busy = false;
 let over = false;
 let gameId = 0;
 let plyCount = 0;
 let lastSayPly = -99;
-let cooldown = 0;
+let nosoiPhase2 = false;
 const infected = new Set();
 const sanList = [];
 
@@ -189,8 +279,8 @@ function buildBoard() {
       const el = document.createElement('div');
       el.className = 'sq ' + ((f + r) % 2 === 1 ? 'dark' : 'light');
       el.dataset.sq = sq;
-      if (f === 0) el.dataset.r = r;       // rank label (left column)
-      if (r === 1) el.dataset.f = FILES[f]; // file label (bottom row)
+      if (f === 0) el.dataset.r = r;
+      if (r === 1) el.dataset.f = FILES[f];
       el.addEventListener('click', () => onSquareClick(sq));
       boardEl.appendChild(el);
       sqEls[sq] = el;
@@ -206,8 +296,7 @@ function makePiece(code) {
   img.alt = code;
   img.draggable = false;
   img.onerror = () => {
-    // Path wrong? Fail soft with a letter and tell the console where we looked.
-    console.warn(`[NOC] Missing piece SVG: ${img.src} — adjust PIECES_DIR in js/main.js`);
+    console.warn(`[NOC] Missing piece SVG: ${img.src}`);
     const span = document.createElement('span');
     span.className = 'piece piece-fallback';
     span.dataset.p = code;
@@ -288,7 +377,6 @@ function onSquareClick(sq) {
   if (selected) {
     const mv = legal.find((m) => m.to === sq);
     if (mv) {
-      // Promotion: auto-queen (4 verbose moves share from/to; we take the queen one).
       const queen = legal.find((m) => m.to === sq && m.promotion === 'q');
       return playerMove(queen || mv);
     }
@@ -303,9 +391,9 @@ async function playerMove(mv) {
   hand.setLocked(true);
   deselect();
   const id = gameId;
+  prevFen = game.fen();
   await playMove(mv, PLAYER);
   if (id !== gameId || over) return;
-  if (cooldown > 0) { cooldown--; hand.setCooldown(cooldown); }
   maybeInfect();
   if (game.isGameOver()) return endGame();
   await aiTurn(id);
@@ -315,8 +403,8 @@ async function aiTurn(id) {
   setStatus(`${persona.name} IS THINKING`, true);
   await fx.sleep(rand(...persona.think));
   if (id !== gameId) return;
-  await new Promise((r) => setTimeout(r, 20)); // let the browser paint before the search
-  const mv = chooseMove(game, persona);
+  await new Promise((r) => setTimeout(r, 20));
+  const mv = await chooseMove(game, persona);
   if (!mv || id !== gameId) return;
   await playMove(mv, ENEMY);
   if (id !== gameId) return;
@@ -324,6 +412,7 @@ async function aiTurn(id) {
   busy = false;
   hand.setLocked(false);
   setStatus('YOUR MOVE');
+  hand.draw(1);                       // draw for the player's next turn
 }
 
 const HITSTOP = { p: 55, n: 95, b: 95, r: 130, q: 190 };
@@ -333,20 +422,34 @@ async function playMove(mv, side) {
   const capImg = toEl.querySelector('.piece:not(.ghost)')?.cloneNode(true);
   const res = game.move(toArg(mv));
   lastMove = { from: res.from, to: res.to };
+  if (side === PLAYER) lastPlayerMove = { from: res.from, to: res.to, san: res.san };
   plyCount++;
   sanList.push(res.san);
   render();
   slide(res.from, res.to);
-  if (res.flags.includes('k') || res.flags.includes('q')) {            // castling rook
+  if (res.flags.includes('k') || res.flags.includes('q')) {
     const rank = side === 'w' ? 1 : 8;
     res.flags.includes('k') ? slide('h' + rank, 'f' + rank) : slide('a' + rank, 'd' + rank);
   }
-  if (capImg) {                                                          // dying ghost
+  if (capImg) {
     capImg.classList.add('ghost');
     toEl.appendChild(capImg);
     fx.after(340, () => capImg.remove());
   }
   updateMoveList();
+
+  // ── SPREAD: an infected square kills the piece that landed on it ──
+  if (infected.has(res.to)) {
+    const victim = game.get(res.to);
+    if (victim && victim.type !== 'k') {
+      game.remove(res.to);
+      render();
+      fx.markSquares([res.to], 'mark-purge', 900);
+      fx.glitchBurst(0.9, 280);
+      fx.bumpHeat(0.4);
+      sfx.play('infect');
+    }
+  }
 
   // ── juice ──
   const dx = fileIdx(res.to) - fileIdx(res.from);
@@ -380,7 +483,7 @@ function speak(kind, { priority = false, mood } = {}) {
 }
 
 function react(res, side) {
-  if (game.isGameOver()) return;             // endGame() speaks
+  if (game.isGameOver()) return;
   const quiet = plyCount - lastSayPly < 2;
   if (game.inCheck()) {
     if (side === ENEMY) {
@@ -406,241 +509,8 @@ function neighbors(sq) {
   return out;
 }
 
-/** Visual only for now: infected squares crawl, flicker, and tint pieces.
- *  Hook for later: make them affect movement, hide pieces, etc. */
-function maybeInfect() {
-  if (!persona.infectEvery || plyCount % persona.infectEvery > 1 || infected.size >= 16) return;
-  const pool = infected.size && Math.random() < 0.7
-    ? [...infected].flatMap(neighbors).filter((s) => !infected.has(s))
-    : Object.keys(sqEls).filter((s) => !infected.has(s));
-  if (!pool.length) return;
-  const sq = pick(pool);
-  infected.add(sq);
-  paint();
-  fx.glitchBurst(0.8, 240);
-  fx.bumpHeat(0.15);
-  sfx.play('infect');
-  if (infected.size === 1) fx.banner('SPREAD.', `SIGNAL BLEED AT ${sq.toUpperCase()}`, 1800, 'spread');
-  if (plyCount - lastSayPly >= 3) speak('spread', { mood: 'spread' });
-  updateInfectedUI();
-}
-
-function purge(n = 1) {
-  const list = [...infected];
-  for (let i = 0; i < n && list.length; i++) {
-    const sq = list.splice(Math.floor(Math.random() * list.length), 1)[0];
-    infected.delete(sq);
-    fx.markSquares([sq], 'mark-purge', 800);
-  }
-  paint();
-  updateInfectedUI();
-}
-
-/* ───────────────────────────── Card context ───────────────────────────── */
-function attackers(sq, color) {
-  try { return game.attackers(sq, color); } catch { return []; }
-}
-
-function enemyPieces() {
-  const out = [];
-  game.board().forEach((row, r) => row.forEach((c, f) => {
-    if (c && c.color === ENEMY && c.type !== 'k') out.push({ sq: FILES[f] + (8 - r), type: c.type });
-  }));
-  return out;
-}
-
-const analysis = {
-  bestMove() {
-    if (game.turn() !== PLAYER) return null;
-    const m = searchBest(game, 2);
-    return m && { from: m.from, to: m.to, san: m.san };
-  },
-  threatened: () => enemyPieces().filter((p) => attackers(p.sq, PLAYER).length).map((p) => p.sq),
-  hanging() {
-    return enemyPieces().filter((p) => {
-      const atk = attackers(p.sq, PLAYER);
-      if (!atk.length) return false;
-      if (!attackers(p.sq, ENEMY).length) return true;          // undefended
-      const cheapest = Math.min(...atk.map((s) => VAL[game.get(s).type]));
-      return cheapest < VAL[p.type];                              // trade up
-    }).map((p) => p.sq);
-  },
-  legalMoves: () => (game.turn() === PLAYER ? game.moves({ verbose: true }) : []),
-  controlled: () => Object.keys(sqEls).filter((s) => attackers(s, ENEMY).length),
-};
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-function arrow(from, to, cls = '', ms = 2400) {
-  const layer = $('#arrows');
-  const c = (sq) => ({ x: fileIdx(sq) + 0.5, y: 8 - rankNum(sq) + 0.5 });
-  const a = c(from), b = c(to);
-  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-  const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
-  const head = 0.42, wid = 0.2;
-  const bx = b.x - ux * head, by = b.y - uy * head;
-  const g = document.createElementNS(SVG_NS, 'g');
-  g.setAttribute('class', `arrow ${cls}`);
-  const line = document.createElementNS(SVG_NS, 'line');
-  line.setAttribute('x1', a.x + ux * 0.2); line.setAttribute('y1', a.y + uy * 0.2);
-  line.setAttribute('x2', bx); line.setAttribute('y2', by);
-  const tri = document.createElementNS(SVG_NS, 'polygon');
-  tri.setAttribute('points',
-    `${b.x - ux * 0.1},${b.y - uy * 0.1} ${bx - uy * wid},${by + ux * wid} ${bx + uy * wid},${by - ux * wid}`);
-  g.append(line, tri);
-  layer.appendChild(g);
-  fx.after(ms, () => g.remove());
-}
-
-function makeCtx() {
-  return {
-    fx,
-    persona,
-    say: (text, opts = {}) => { void fx.say(text, { speed: 22, priority: true, ...opts }); },
-    board: { mark: fx.markSquares, arrow },
-    analysis,
-    corrupt: (d) => fx.setBase(clamp(fx.getBase() + d)),
-    purge,
-    refundCooldown: () => { cooldown = Math.max(0, cooldown - 1); hand.setCooldown(cooldown); },
-  };
-}
-
-async function onCast(ids) {
-  if (!canAct()) return;
-  busy = true;
-  hand.setLocked(true);
-  deselect();
-  const spec = resolveCast(ids);
-  cooldown = spec.cooldown;               // set BEFORE run so refunds can reduce it
-  hand.setCooldown(cooldown);
-  ids.forEach((id) => hand.pulse(id));
-  sfx.play('cast', { ids });
-  const id = gameId;
-  try { await spec.run(makeCtx()); } catch (e) { console.error(e); }
-  if (id !== gameId) return;
-  busy = false;                            // casting does NOT consume your turn
-  hand.setLocked(false);
-}
-
-/* ───────────────────────────── UI helpers ───────────────────────────── */
-function setStatus(text, thinking = false) {
-  $('#status').textContent = text;
-  $('#status').classList.toggle('thinking', thinking);
-}
-
-function updateMoveList() {
-  const rows = [];
-  for (let i = 0; i < sanList.length; i += 2) {
-    rows.push(`<li><span>${i / 2 + 1}.</span> ${sanList[i]} <em>${sanList[i + 1] ?? ''}</em></li>`);
-  }
-  const ol = $('#moves');
-  ol.innerHTML = rows.join('');
-  ol.scrollTop = ol.scrollHeight;
-}
-
-function updateInfectedUI() { $('#infect-count').textContent = String(infected.size).padStart(2, '0'); }
-
-function updatePlate() {
-  $('#opp-name').textContent = persona.name;
-  $('#opp-name').dataset.text = persona.name;
-  $('#opp-circle').textContent = persona.circle;
-  $('#opp-sub').textContent = persona.sub;
-  document.querySelectorAll('[data-persona]').forEach((b) =>
-    b.classList.toggle('on', b.dataset.persona === persona.key));
-}
-
-/* ───────────────────────────── Game flow ───────────────────────────── */
-function endGame() {
-  over = true;
-  busy = true;
-  let title, sub, kind;
-  if (game.isCheckmate()) {
-    const playerWon = game.turn() !== PLAYER;
-    title = playerWon ? 'THE LADDER HOLDS' : 'SIGNAL LOST';
-    sub = playerWon ? `${persona.name} IS PURGED` : `${persona.name} SPREADS`;
-    kind = playerWon ? 'win' : 'lose';
-    speak(playerWon ? 'lose' : 'win', { priority: true });
-    if (!playerWon && persona.key === 'nosoi') fx.setKing(true, true);
-  } else {
-    title = 'STATIC'; sub = 'DRAW'; kind = 'draw';
-    speak('draw', { priority: true });
-  }
-  fx.glitchBurst(1, 400);
-  setStatus(title);
-  fx.after(900, () => {
-    const box = $('#result');
-    box.className = `show ${kind}`;
-    $('#result-title').textContent = title;
-    $('#result-title').dataset.text = title;
-    $('#result-sub').textContent = sub;
-  });
-}
-
-function newGame(key = persona.key) {
-  gameId++;
-  persona = PERSONAS[key];
-  game = new Chess();
-  selected = null; legal = []; lastMove = null;
-  busy = false; over = false; plyCount = 0; lastSayPly = -99; cooldown = 0;
-  infected.clear(); sanList.length = 0;
-  hand.setCooldown(0); hand.setLocked(false); hand.clear();
-  fx.setCorruption(persona.base, persona.state);
-  fx.bumpHeat(-2);                          // reset heat
-  fx.setKing(false, true);                  // clears king class + debug lock
-  $('#result').className = '';
-  $('#arrows').innerHTML = '';
-  document.querySelectorAll('.fx-layer').forEach((n) => n.remove());
-  document.querySelectorAll('#board .sq').forEach((el) => {
-    [...el.querySelectorAll('.piece')].forEach((p) => p.remove());
-  });
-  $('#corrupt-slider').value = Math.round(persona.base * 100);
-  updatePlate(); updateMoveList(); updateInfectedUI(); setStatus('YOUR MOVE');
-  render();
-  fx.glitchBurst(0.6, 220);
-  if (persona.key === 'nosoi') fx.banner('SPREAD.', 'NOSOI HAS ENTERED THE LADDER', 2200, 'spread');
-  fx.say(persona.intro[0], { speaker: persona.name, mood: persona.mood, priority: true });
-  persona.intro.slice(1).forEach((l) => fx.say(l, { speaker: persona.name, mood: persona.mood }));
-}
-
-/* ───────────────────────────── Debug panel ───────────────────────────── */
-function bindDebug() {
-  document.querySelectorAll('[data-persona]').forEach((b) =>
-    b.addEventListener('click', () => newGame(b.dataset.persona)));
-  $('#dbg-new').addEventListener('click', () => newGame());
-  $('#dbg-king').addEventListener('click', () => {
-    fx.setKing(!fx.isKing(), true);
-    if (fx.isKing()) fx.say('H̷a̷s̷t̷u̷r̷.', { speaker: 'THE KING', mood: 'king', priority: true });
-  });
-  $('#corrupt-slider').addEventListener('input', (e) => fx.setBase(e.target.value / 100));
-  $('#dbg-heat').addEventListener('click', () => fx.bumpHeat(0.5));
-  $('#dbg-glitch').addEventListener('click', () => fx.glitchBurst(1, 300));
-  $('#dbg-hit').addEventListener('click', () => fx.impact({ dx: 1, dy: -0.4, power: 1, hitstop: 190 }));
-  $('#result-retry').addEventListener('click', () => newGame());
-  window.addEventListener('keydown', (e) => {
-    if (e.key === '`') $('#debug').classList.toggle('hidden');
-    if (e.shiftKey && e.code === 'Digit1') newGame('martin');
-    if (e.shiftKey && e.code === 'Digit2') newGame('coach');
-    if (e.shiftKey && e.code === 'Digit3') newGame('nosoi');
-  });
-}
-
-/* ───────────────────────────── Boot ───────────────────────────── */
-fx.init();
-buildBoard();
-hand = createHand({
-  root: $('#hand'),
-  castBtn: $('#cast'),
-  clearBtn: $('#clear'),
-  previewEl: $('#cast-preview'),
-  artUrl: pieceUrl,
-  onCast,
-});
-bindDebug();
-setInterval(() => {                         // corruption meter readout
-  const e = fx.getCorruption();
-  $('#meter-fill').style.width = `${(e * 100).toFixed(0)}%`;
-  $('#meter-num').textContent = `${(e * 100).toFixed(0)}%`;
-}, 120);
-newGame('martin');
-
-// Handy for poking around in the console.
-window.noc = { fx, newGame, get game() { return game; }, PERSONAS };
+function maybeInfect(force = false) {
+  if (!persona.infectEvery && !force) return;
+  if (!force && (plyCount % persona.infectEvery > 1)) return;
+  if (infected.size >= 16) return;
+  const state = { infected: [...infected], corruption: fx.getCor
