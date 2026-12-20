@@ -1821,3 +1821,46 @@ button {
     min-height: 38px;
   }
 }
+
+/* New mark classes */
+.sq.mark-lazer {
+  animation: markLazer 1200ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both;
+}
+.sq.mark-endgame {
+  animation: markEndgame 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both;
+}
+.sq.mark-lesson {
+  animation: markBook 1100ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both;
+}
+.sq.mark-oracle {
+  animation: markYellow 1400ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--d, 0ms) both;
+}
+
+@keyframes markLazer {
+  0% { box-shadow: inset 0 0 0 0 rgba(255, 60, 100, 0); }
+  15% { box-shadow: inset 0 0 0 7px rgba(255, 60, 100, 1), 0 0 40px rgba(255, 60, 100, 0.8); }
+  40% { box-shadow: inset 0 0 0 3px rgba(255, 60, 100, 0.6), 0 0 20px rgba(255, 60, 100, 0.4); }
+  100% { box-shadow: inset 0 0 0 2px rgba(255, 60, 100, 0.25); }
+}
+@keyframes markEndgame {
+  0% { box-shadow: inset 0 0 0 0 rgba(232, 232, 232, 0); }
+  25% { box-shadow: inset 0 0 0 4px rgba(232, 232, 232, 0.85), 0 0 22px rgba(232, 232, 232, 0.45); }
+  100% { box-shadow: inset 0 0 0 2px rgba(232, 232, 232, 0.25); }
+}
+
+#arrows .arrow-oracle line { stroke: #c8a8ff; filter: drop-shadow(0 0 3px #c8a8ff); }
+#arrows .arrow-oracle polygon { fill: #c8a8ff; filter: drop-shadow(0 0 3px #c8a8ff); }
+
+/* New card fx layers */
+.fx-lesson {
+  background: radial-gradient(circle at 50% 50%, rgba(127, 216, 255, 0.18), transparent 55%);
+  animation: fxBook 1.5s ease-out both;
+}
+.fx-endgame {
+  background: linear-gradient(180deg, rgba(232, 232, 232, 0.1), transparent 60%);
+  animation: fxGotham 1.5s ease-out both;
+}
+.fx-oracle {
+  background: radial-gradient(circle at 50% 50%, rgba(200, 168, 255, 0.22), transparent 55%);
+  animation: fxRadar 1.6s ease-out both;
+}
