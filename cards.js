@@ -1,36 +1,10 @@
 /* ============================================================================
    cards.js — starter deck, dual-cast combos, and the deckbuilder hand UI
-   ----------------------------------------------------------------------------
-   Cards are SPENT when cast (the deckbuilder cost). Each card also carries a
-   `corrupt` delta applied by main.js at cast time.
-
-   ctx (built by main.js):
-     ctx.fx                              effects namespace
-     ctx.say(text, opts)                 fire-and-forget dialogue
-     ctx.board.mark(squares, cls, ms, {stagger,label})
-     ctx.board.arrow(from, to, cls, ms)
-     ctx.analysis.bestMove()             async -> {from,to,san} | null
-     ctx.analysis.bestMoves(n)           async -> [{from,to,san}, ...]
-     ctx.analysis.enemyBest()            async -> {from,to,san} | null
-     ctx.analysis.hanging()              sync -> [squares]
-     ctx.analysis.threatened()           sync -> [squares]
-     ctx.analysis.legalMoves()           sync -> [{from,to}, ...]
-     ctx.analysis.controlled()           sync -> [squares]
-     ctx.analysis.eval()                 sync -> number (pawns, + = player ahead)
-     ctx.analysis.trades()               sync -> [dest squares]
-     ctx.analysis.safest()               sync -> square | null
-     ctx.analysis.lastBlunder()          async -> {from,to,san} | null
-     ctx.undoLastPlayerMove()            sync -> bool
-     ctx.killSquare(sq)                  sync -> bool
-     ctx.drawCard()                      draws 1 card into hand
-     ctx.purge(n)                        cleanses n infected squares
-     ctx.corrupt(delta)                  nudge base corruption
    ========================================================================== */
 
 const ART = { martin: 'wP', nelson: 'wR', drwolf: 'wB', levy: 'wN', hikaru: 'wQ', magnus: 'wK', mittens: 'bQ', king: 'bK' };
 
 export const CARDS = [
-  /* ── MARTIN — the starter, the book ─────────────────────────────────── */
   {
     id: 'martin', name: 'MARTIN', title: 'The Book', circle: 'TUTORIAL',
     art: ART.martin, tag: 'beat', accent: '#8dffb0', corrupt: -0.04,
@@ -51,8 +25,6 @@ export const CARDS = [
       await fx.sleep(450);
     },
   },
-
-  /* ── NELSON — the defensive line ────────────────────────────────────── */
   {
     id: 'nelson', name: 'NELSON', title: 'The Defensive Line', circle: 'DEFENSIVE LINE',
     art: ART.nelson, tag: 'save', accent: '#7fd8ff', corrupt: -0.06,
@@ -72,8 +44,6 @@ export const CARDS = [
       await fx.sleep(450);
     },
   },
-
-  /* ── DR. WOLF — the lesson ──────────────────────────────────────────── */
   {
     id: 'drwolf', name: 'DR. WOLF', title: 'The Lesson', circle: 'LESSON HALL',
     art: ART.drwolf, tag: 'save', accent: '#7fd8ff', corrupt: -0.05,
@@ -98,8 +68,6 @@ export const CARDS = [
       await fx.sleep(500);
     },
   },
-
-  /* ── LEVY — the lazer ───────────────────────────────────────────────── */
   {
     id: 'levy', name: 'LEVY', title: 'Gotham Signal', circle: 'TACTICS FLOOR',
     art: ART.levy, tag: 'recruit', accent: '#ffd36b', corrupt: 0.02,
@@ -111,7 +79,6 @@ export const CARDS = [
       board.mark(hang, 'mark-blunder', 2600, { stagger: 120, label: 'BLUNDER' });
       let killed = null;
       if (hang.length) {
-        // Most valuable hanging piece gets lazed.
         killed = hang[hang.length - 1];
         board.mark([killed], 'mark-lazer', 1800, { label: 'LAZER' });
         ctx.killSquare(killed);
@@ -125,8 +92,6 @@ export const CARDS = [
       await fx.sleep(500);
     },
   },
-
-  /* ── HIKARU — bullet mode ───────────────────────────────────────────── */
   {
     id: 'hikaru', name: 'HIKARU', title: 'Bullet Mode', circle: 'BULLET ARENA',
     art: ART.hikaru, tag: 'beat', accent: '#ff9bd2', corrupt: 0.04,
@@ -143,8 +108,6 @@ export const CARDS = [
       await fx.sleep(380);
     },
   },
-
-  /* ── MAGNUS — the endgame ───────────────────────────────────────────── */
   {
     id: 'magnus', name: 'MAGNUS', title: 'The Endgame', circle: 'ENDGAME STUDY',
     art: ART.magnus, tag: 'beat', accent: '#e8e8e8', corrupt: 0.03,
@@ -168,8 +131,6 @@ export const CARDS = [
       await fx.sleep(480);
     },
   },
-
-  /* ── MITTENS — the oracle ───────────────────────────────────────────── */
   {
     id: 'mittens', name: 'MITTENS', title: 'The Oracle', circle: "CAT'S PERCH",
     art: ART.mittens, tag: 'beat', accent: '#c8a8ff', corrupt: 0.06,
@@ -191,8 +152,6 @@ export const CARDS = [
       await fx.sleep(520);
     },
   },
-
-  /* ── THE KING IN YELLOW — unbound ───────────────────────────────────── */
   {
     id: 'king', name: 'THE KING', title: 'In Yellow', circle: '???',
     art: ART.king, tag: null, accent: '#f2d200', unbound: true, corrupt: 0.2,
@@ -213,7 +172,6 @@ export const CARDS = [
 
 export const CARD_BY_ID = Object.fromEntries(CARDS.map((c) => [c.id, c]));
 
-/* ───────────────────────────── Dual-cast combos ───────────────────────────── */
 export const comboKey = (a, b) => [a, b].sort().join('+');
 
 const COMBOS = {
@@ -276,7 +234,6 @@ const COMBOS = {
       fx.banner('DOUBLE LAZER', 'LEVY + LEVY', 2000);
       const hang = analysis.hanging();
       board.mark(hang, 'mark-blunder', 2600, { stagger: 100, label: 'BLUNDER' });
-      // Laze up to two hanging pieces (most valuable first).
       const targets = hang.slice(-2).reverse();
       targets.forEach((sq, i) => {
         board.mark([sq], 'mark-lazer', 1800, { stagger: i * 180, label: 'LAZER' });
@@ -349,8 +306,6 @@ export function previewCast(ids) {
   const r = resolveCast(ids);
   return { label: `COMBO: ${r.label}`, sub: r.sub };
 }
-
-/* ───────────────────────────── Deckbuilder hand UI ───────────────────────────── */
 const TAG_TEXT = { beat: "BEAT 'EM", save: "SAVE 'EM", recruit: "RECRUIT 'EM" };
 const HAND_CAP = 7;
 
@@ -488,4 +443,36 @@ export function createHand({ root, castBtn, clearBtn, previewEl, artUrl, onCast 
       if (state.hand.length >= HAND_CAP) break;
       if (!state.deck.length) {
         if (!state.discard.length) break;
-        state.deck = shuffle([...state.discar
+        state.deck = shuffle([...state.discard]);
+        state.discard = [];
+      }
+      state.hand.push({ uid: `c${state.uidSeq++}`, id: state.deck.pop() });
+    }
+    rebuild();
+  }
+
+  function setDeck(ids) {
+    state.deck = shuffle([...ids]);
+    state.hand = [];
+    state.discard = [];
+    state.selected = [];
+    rebuild();
+  }
+
+  rebuild();
+  return {
+    setDeck, draw, spend,
+    getHand: () => state.hand,
+    setLocked(v) { state.locked = v; render(); },
+    clear() { state.selected = []; render(); },
+    pulse(id) {
+      for (const el of els.values()) {
+        if (el.dataset.id === id) {
+          el.classList.remove('cast-pulse');
+          void el.offsetWidth;
+          el.classList.add('cast-pulse');
+        }
+      }
+    },
+  };
+}
