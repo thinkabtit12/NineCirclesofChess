@@ -190,6 +190,7 @@ let unlocked = (() => {
   catch { return ['martin']; }
 })();
 let currentOpponent = localStorage.getItem('noc.opponent') || 'martin';
+if (!TERRAIN.includes(currentOpponent)) currentOpponent = 'martin';
 
 /* ───────────────────────────── Local alpha-beta (fallback) ───────────────────────────── */
 function evaluate(chess) {
@@ -412,7 +413,7 @@ async function aiTurn(id) {
   busy = false;
   hand.setLocked(false);
   setStatus('YOUR MOVE');
-  hand.draw(1);                       // draw for the player's next turn
+  hand.draw(1);
 }
 
 const HITSTOP = { p: 55, n: 95, b: 95, r: 130, q: 190 };
@@ -438,7 +439,7 @@ async function playMove(mv, side) {
   }
   updateMoveList();
 
-  // ── SPREAD: an infected square kills the piece that landed on it ──
+  // SPREAD: an infected square kills the piece that landed on it
   if (infected.has(res.to)) {
     const victim = game.get(res.to);
     if (victim && victim.type !== 'k') {
@@ -451,7 +452,7 @@ async function playMove(mv, side) {
     }
   }
 
-  // ── juice ──
+  // juice
   const dx = fileIdx(res.to) - fileIdx(res.from);
   const dy = rankNum(res.from) - rankNum(res.to);
   let hs = 0, power = 0.18;
@@ -497,7 +498,6 @@ function react(res, side) {
     else if (VAL[res.captured] >= 300 || Math.random() < 0.35) speak('hurt');
   }
 }
-
 /* ───────────────────────────── Infection (board corruption) ───────────────────────────── */
 function neighbors(sq) {
   const f = fileIdx(sq), r = rankNum(sq), out = [];
@@ -513,4 +513,432 @@ function maybeInfect(force = false) {
   if (!persona.infectEvery && !force) return;
   if (!force && (plyCount % persona.infectEvery > 1)) return;
   if (infected.size >= 16) return;
-  const state = { infected: [...infected], corruption: fx.getCor
+  const state = { infected: [...infected], corruption: fx.getCorruption(), ply: plyCount };
+  const intent = hostBrain(game, persona, state);
+  let sq = null;
+  if (intent.infectTarget) sq = intent.infectTarget(game, infected);
+  if (!sq) {
+    const pool = infected.size && Math.random() < 0.7
+      ? [...infected].flatMap(neighbors).filter((s) => !infected.has(s))
+      : Object.keys(sqEls).filter((s) => !infected.has(s));
+    if (!pool.length) return;
+    sq = pick(pool);
+  }
+  if (sq === kingSquare(PLAYER)) return;
+  infected.add(sq);
+  paint();
+  fx.glitchBurst(0.8, 240);
+  fx.bumpHeat(0.15);
+  sfx.play('infect');
+  if (infected.size === 1) fx.banner('SPREAD.', `SIGNAL BLEED AT ${sq.toUpperCase()}`, 1800, 'spread');
+  if (plyCount - lastSayPly >= 3) speak('spread', { mood: 'spread' });
+  updateInfectedUI();
+
+  if (persona.key === 'nosoi' && infected.size >= 8 && !nosoiPhase2) {
+    nosoiPhase2 = true;
+    fx.banner('ACORDAR PLENITUDE', 'SPREAD.', 2600, 'spread');
+    fx.setKing(true, true);
+    fx.glitchBurst(1, 500);
+    persona.infectEvery = 2;
+    persona.chaos = 0.25;
+  }
+}
+
+function purge(n = 1) {
+  const list = [...infected];
+  for (let i = 0; i < n && list.length; i++) {
+    const sq = list.splice(Math.floor(Math.random() * list.length), 1)[0];
+    infected.delete(sq);
+    fx.markSquares([sq], 'mark-purge', 800);
+  }
+  paint();
+  updateInfectedUI();
+}
+
+/* ───────────────────────────── Analysis (context for cards) ───────────────────────────── */
+function attackers(sq, color) {
+  try { return game.attackers(sq, color); } catch { return []; }
+}
+
+function enemyPieces() {
+  const out = [];
+  game.board().forEach((row, r) => row.forEach((c, f) => {
+    if (c && c.color === ENEMY && c.type !== 'k') out.push({ sq: FILES[f] + (8 - r), type: c.type });
+  }));
+  return out;
+}
+
+const analysis = {
+  async bestMove() {
+    if (game.turn() !== PLAYER) return null;
+    const candidates = await multiPV(game.fen(), { depth: 12, skill: 20, movetime: 500, multipv: 1 });
+    if (candidates && candidates.length) {
+      const m = game.moves({ verbose: true }).find((x) => toUci(x) === candidates[0].move);
+      if (m) return { from: m.from, to: m.to, san: m.san };
+    }
+    const m = searchBest(game, 2);
+    return m && { from: m.from, to: m.to, san: m.san };
+  },
+  async bestMoves(n = 3) {
+    if (game.turn() !== PLAYER) return [];
+    const candidates = await multiPV(game.fen(), { depth: 12, skill: 20, movetime: 500, multipv: n });
+    if (candidates && candidates.length) {
+      return candidates.map((c) => {
+        const m = game.moves({ verbose: true }).find((x) => toUci(x) === c.move);
+        return m && { from: m.from, to: m.to, san: m.san };
+      }).filter(Boolean);
+    }
+    const m = searchBest(game, 2);
+    return m ? [{ from: m.from, to: m.to, san: m.san }] : [];
+  },
+  async enemyBest() {
+    if (game.turn() !== PLAYER) return null;
+    const flipped = game.fen().replace(' w ', ' b ');
+    const candidates = await multiPV(flipped, { depth: 12, skill: 20, movetime: 500, multipv: 1 });
+    if (!candidates || !candidates.length) return null;
+    try {
+      const temp = new Chess(flipped);
+      const m = temp.moves({ verbose: true }).find((x) => toUci(x) === candidates[0].move);
+      if (m) return { from: m.from, to: m.to, san: m.san };
+    } catch { /* ignore */ }
+    return null;
+  },
+  async lastBlunder() {
+    if (!lastPlayerMove || !prevFen) return null;
+    const candidates = await multiPV(prevFen, { depth: 12, skill: 20, movetime: 400, multipv: 1 });
+    if (!candidates || !candidates.length) return null;
+    const bestUci = candidates[0].move;
+    const playedUci = lastPlayerMove.from + lastPlayerMove.to;
+    if (bestUci !== playedUci) return { ...lastPlayerMove };
+    return null;
+  },
+  eval: () => evaluate(game) / 100,
+  trades() {
+    if (game.turn() !== PLAYER) return [];
+    return game.moves({ verbose: true })
+      .filter((m) => m.captured && attackers(m.to, ENEMY).length)
+      .map((m) => m.to);
+  },
+  safest() {
+    if (game.turn() !== PLAYER) return null;
+    const moves = game.moves({ verbose: true });
+    let best = null, bestScore = -1;
+    for (const m of moves) {
+      const score = attackers(m.to, PLAYER).length + (m.captured ? 2 : 0);
+      if (score > bestScore) { bestScore = score; best = m.to; }
+    }
+    return best;
+  },
+  threatened: () => enemyPieces().filter((p) => attackers(p.sq, PLAYER).length).map((p) => p.sq),
+  hanging() {
+    return enemyPieces().filter((p) => {
+      const atk = attackers(p.sq, PLAYER);
+      if (!atk.length) return false;
+      if (!attackers(p.sq, ENEMY).length) return true;
+      const cheapest = Math.min(...atk.map((s) => VAL[game.get(s).type]));
+      return cheapest < VAL[p.type];
+    }).map((p) => p.sq);
+  },
+  legalMoves: () => (game.turn() === PLAYER ? game.moves({ verbose: true }) : []),
+  controlled: () => Object.keys(sqEls).filter((s) => attackers(s, ENEMY).length),
+};
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function arrow(from, to, cls = '', ms = 2400) {
+  const layer = $('#arrows');
+  const c = (sq) => ({ x: fileIdx(sq) + 0.5, y: 8 - rankNum(sq) + 0.5 });
+  const a = c(from), b = c(to);
+  const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+  const head = 0.42, wid = 0.2;
+  const bx = b.x - ux * head, by = b.y - uy * head;
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('class', `arrow ${cls}`);
+  const line = document.createElementNS(SVG_NS, 'line');
+  line.setAttribute('x1', a.x + ux * 0.2); line.setAttribute('y1', a.y + uy * 0.2);
+  line.setAttribute('x2', bx); line.setAttribute('y2', by);
+  const tri = document.createElementNS(SVG_NS, 'polygon');
+  tri.setAttribute('points',
+    `${b.x - ux * 0.1},${b.y - uy * 0.1} ${bx - uy * wid},${by + ux * wid} ${bx + uy * wid},${by - ux * wid}`);
+  g.append(line, tri);
+  layer.appendChild(g);
+  fx.after(ms, () => g.remove());
+}
+
+function makeCtx() {
+  return {
+    fx,
+    persona,
+    say: (text, opts = {}) => { void fx.say(text, { speed: 22, priority: true, ...opts }); },
+    board: { mark: fx.markSquares, arrow },
+    analysis,
+    corrupt: (d) => fx.setBase(clamp(fx.getBase() + d)),
+    purge,
+    drawCard: () => hand.draw(1),
+    killSquare(sq) {
+      const p = game.get(sq);
+      if (!p) return false;
+      game.remove(sq);
+      render();
+      fx.markSquares([sq], 'mark-lazer', 1400);
+      fx.glitchBurst(0.8, 240);
+      return true;
+    },
+    undoLastPlayerMove() {
+      if (sanList.length < 2) return false;
+      game.undo(); game.undo();
+      sanList.length = Math.max(0, sanList.length - 2);
+      plyCount = Math.max(0, plyCount - 2);
+      lastMove = null;
+      lastPlayerMove = null;
+      prevFen = null;
+      render();
+      updateMoveList();
+      return true;
+    },
+  };
+}
+
+async function onCast(ids) {
+  if (!canAct()) return false;
+  busy = true;
+  hand.setLocked(true);
+  deselect();
+  const spec = resolveCast(ids);
+  ids.forEach((id) => hand.pulse(id));
+  sfx.play('cast', { ids });
+  for (const id of ids) {
+    const c = CARD_BY_ID[id];
+    if (c && typeof c.corrupt === 'number') fx.setBase(clamp(fx.getBase() + c.corrupt));
+  }
+  const id = gameId;
+  try { await spec.run(makeCtx()); } catch (e) { console.error(e); }
+  if (id !== gameId) return false;
+  busy = false;
+  hand.setLocked(false);
+  return true;
+}
+
+/* ───────────────────────────── AI choice (Stockfish + host brain) ───────────────────────────── */
+async function chooseMove(chess, p) {
+  const moves = chess.moves({ verbose: true });
+  if (!moves.length) return null;
+
+  if (p.tutorial) return pick(moves);
+
+  if (Math.random() < p.blunder) return pick(moves);
+
+  if (Math.random() < p.chaos) {
+    const violent = moves.filter((m) => m.captured || m.san.includes('+'));
+    if (violent.length) return pick(violent);
+  }
+
+  const state = { infected: [...infected], corruption: fx.getCorruption(), ply: plyCount };
+  const intent = hostBrain(chess, p, state);
+
+  let candidates = null;
+  if (p.engineDepth) {
+    candidates = await multiPV(chess.fen(), {
+      depth: p.engineDepth,
+      skill: p.skill ?? 20,
+      movetime: p.movetime ?? 0,
+      multipv: 5,
+    });
+  }
+  if (!candidates || !candidates.length) {
+    const scored = scoreRoot(chess, p.depth, p.noise > 0);
+    scored.sort((a, b) => b.sc - a.sc);
+    candidates = scored.slice(0, 5).map((x) => ({ move: toUci(x.m), score: x.sc }));
+  }
+
+  for (const c of candidates) {
+    const verbose = moves.find((m) => toUci(m) === c.move);
+    if (verbose && (!intent.filter || intent.filter(verbose))) return verbose;
+  }
+  const top = candidates[0] && moves.find((m) => toUci(m) === candidates[0].move);
+  return top || pick(moves);
+}
+
+/* ───────────────────────────── Hesitation clock ───────────────────────────── */
+let hesTimer = null;
+function startHesitation() {
+  stopHesitation();
+  hesTimer = setInterval(() => {
+    if (over || busy || game.turn() !== PLAYER || fx.isFrozen()) return;
+    if (persona.hesitation > 0) {
+      fx.setBase(clamp(fx.getBase() + persona.hesitation));
+      fx.bumpHeat(0.02);
+    }
+  }, 1000);
+}
+function stopHesitation() {
+  if (hesTimer) { clearInterval(hesTimer); hesTimer = null; }
+}
+
+/* ───────────────────────────── UI helpers ───────────────────────────── */
+function setStatus(text, thinking = false) {
+  $('#status').textContent = text;
+  $('#status').classList.toggle('thinking', thinking);
+}
+
+function updateMoveList() {
+  const rows = [];
+  for (let i = 0; i < sanList.length; i += 2) {
+    rows.push(`<li><span>${i / 2 + 1}.</span> ${sanList[i]} <em>${sanList[i + 1] ?? ''}</em></li>`);
+  }
+  const ol = $('#moves');
+  ol.innerHTML = rows.join('');
+  ol.scrollTop = ol.scrollHeight;
+}
+
+function updateInfectedUI() { $('#infect-count').textContent = String(infected.size).padStart(2, '0'); }
+
+function updatePlate() {
+  $('#opp-name').textContent = persona.name;
+  $('#opp-name').dataset.text = persona.name;
+  $('#opp-circle').textContent = persona.circle;
+  $('#opp-sub').textContent = persona.sub;
+  document.querySelectorAll('[data-persona]').forEach((b) =>
+    b.classList.toggle('on', b.dataset.persona === persona.key));
+}
+
+/* ───────────────────────────── Game flow ───────────────────────────── */
+function buildDeck(ids) {
+  const deck = [];
+  for (const id of ids) {
+    const copies = CARD_BY_ID[id]?.unbound ? 1 : 2;
+    for (let i = 0; i < copies; i++) deck.push(id);
+  }
+  return deck;
+}
+
+function endGame() {
+  over = true;
+  busy = true;
+  stopHesitation();
+  let title, sub, kind;
+  if (game.isCheckmate()) {
+    const playerWon = game.turn() !== PLAYER;
+    if (playerWon) {
+      title = persona.key === 'nosoi' ? 'ACORDAR' : 'FREED';
+      kind = 'win';
+      const unlock = UNLOCK_TABLE[persona.key];
+      let subBase = persona.key === 'nosoi' ? 'IT LEFT THE WAY IT CAME' : `${persona.name} FREED`;
+      if (unlock && !unlocked.includes(unlock)) {
+        unlocked.push(unlock);
+        localStorage.setItem('noc.unlocked', JSON.stringify(unlocked));
+        const cardName = CARD_BY_ID[unlock]?.name || unlock;
+        subBase += ` — ${cardName} ADDED TO DECK`;
+      }
+      sub = subBase;
+      speak('lose', { priority: true });
+    } else {
+      title = 'SIGNAL LOST';
+      sub = persona.key === 'nosoi' ? 'IT IS STILL HERE' : `${persona.name} SPREADS`;
+      kind = 'lose';
+      speak('win', { priority: true });
+      if (persona.key === 'nosoi') fx.setKing(true, true);
+    }
+  } else {
+    title = 'STATIC'; sub = 'DRAW'; kind = 'draw';
+    speak('draw', { priority: true });
+  }
+  fx.glitchBurst(1, 400);
+  setStatus(title);
+  fx.after(900, () => {
+    const box = $('#result');
+    box.className = `show ${kind}`;
+    $('#result-title').textContent = title;
+    $('#result-title').dataset.text = title;
+    $('#result-sub').textContent = sub;
+    $('#result-retry').textContent = kind === 'win' && persona.key !== 'nosoi' ? 'NEXT' : 'TRY AGAIN';
+  });
+}
+
+function newGame(key = persona.key) {
+  gameId++;
+  persona = PERSONAS[key] || PERSONAS.martin;
+  currentOpponent = persona.key;
+  localStorage.setItem('noc.opponent', persona.key);
+  game = new Chess();
+  selected = null; legal = []; lastMove = null;
+  lastPlayerMove = null; prevFen = null;
+  busy = false; over = false; plyCount = 0; lastSayPly = -99;
+  nosoiPhase2 = false;
+  infected.clear(); sanList.length = 0;
+  fx.setCorruption(persona.base, persona.state);
+  fx.bumpHeat(-2);
+  fx.setKing(false, true);
+  $('#result').className = '';
+  $('#arrows').innerHTML = '';
+  document.querySelectorAll('.fx-layer').forEach((n) => n.remove());
+  document.querySelectorAll('#board .sq').forEach((el) => {
+    [...el.querySelectorAll('.piece')].forEach((p) => p.remove());
+  });
+  $('#corrupt-slider').value = Math.round(persona.base * 100);
+  hand.setLocked(false);
+  hand.setDeck(buildDeck(unlocked));
+  hand.draw(2);
+  updatePlate(); updateMoveList(); updateInfectedUI(); setStatus('YOUR MOVE');
+  render();
+  fx.glitchBurst(0.6, 220);
+  if (persona.key === 'nosoi') fx.banner('SPREAD.', 'NOSOI HAS ENTERED THE LADDER', 2200, 'spread');
+  if (persona.key === 'martin_spread') fx.banner('THE TUTORIAL BOARD', 'HOST DETECTED', 2200, 'spread');
+  fx.say(persona.intro[0], { speaker: persona.name, mood: persona.mood, priority: true });
+  persona.intro.slice(1).forEach((l) => fx.say(l, { speaker: persona.name, mood: persona.mood }));
+  startHesitation();
+}
+
+/* ───────────────────────────── Debug panel ───────────────────────────── */
+function bindDebug() {
+  document.querySelectorAll('[data-persona]').forEach((b) =>
+    b.addEventListener('click', () => newGame(b.dataset.persona)));
+  $('#dbg-new').addEventListener('click', () => newGame());
+  $('#dbg-king').addEventListener('click', () => {
+    fx.setKing(!fx.isKing(), true);
+    if (fx.isKing()) fx.say('H̷a̷s̷t̷u̷r̷.', { speaker: 'THE KING', mood: 'king', priority: true });
+  });
+  $('#corrupt-slider').addEventListener('input', (e) => fx.setBase(e.target.value / 100));
+  $('#dbg-heat').addEventListener('click', () => fx.bumpHeat(0.5));
+  $('#dbg-glitch').addEventListener('click', () => fx.glitchBurst(1, 300));
+  $('#dbg-hit').addEventListener('click', () => fx.impact({ dx: 1, dy: -0.4, power: 1, hitstop: 190 }));
+  $('#result-retry').addEventListener('click', () => {
+    const won = over && game.isCheckmate() && game.turn() !== PLAYER;
+    const next = won && persona.key !== 'nosoi' ? nextOpponent(persona.key) : persona.key;
+    newGame(next);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === '`') $('#debug').classList.toggle('hidden');
+    if (e.shiftKey && e.code === 'Digit1') newGame('martin');
+    if (e.shiftKey && e.code === 'Digit2') newGame('nelson');
+    if (e.shiftKey && e.code === 'Digit3') newGame('drwolf');
+    if (e.shiftKey && e.code === 'Digit4') newGame('levy');
+    if (e.shiftKey && e.code === 'Digit5') newGame('hikaru');
+    if (e.shiftKey && e.code === 'Digit6') newGame('magnus');
+    if (e.shiftKey && e.code === 'Digit7') newGame('mittens');
+    if (e.shiftKey && e.code === 'Digit8') newGame('martin_spread');
+    if (e.shiftKey && e.code === 'Digit9') newGame('nosoi');
+  });
+}
+
+/* ───────────────────────────── Boot ───────────────────────────── */
+fx.init();
+initEngine();
+buildBoard();
+hand = createHand({
+  root: $('#hand'),
+  castBtn: $('#cast'),
+  clearBtn: $('#clear'),
+  previewEl: $('#cast-preview'),
+  artUrl: pieceUrl,
+  onCast,
+});
+bindDebug();
+setInterval(() => {
+  const e = fx.getCorruption();
+  $('#meter-fill').style.width = `${(e * 100).toFixed(0)}%`;
+  $('#meter-num').textContent = `${(e * 100).toFixed(0)}%`;
+}, 120);
+newGame(currentOpponent);
+
+window.noc = { fx, newGame, get game() { return game; }, PERSONAS, isAvailable };
